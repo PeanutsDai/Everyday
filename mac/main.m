@@ -1,0 +1,131 @@
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+#import <sqlite3.h>
+
+@interface Planner : NSObject <NSApplicationDelegate, WKScriptMessageHandlerWithReply, WKUIDelegate, WKNavigationDelegate>
+@end
+@implementation Planner {
+    NSWindow *window;
+    WKWebView *web;
+    sqlite3 *db;
+    BOOL testing;
+    NSURL *page;
+}
+- (BOOL)openDatabase {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *root=testing ? [NSURL fileURLWithPath:NSTemporaryDirectory()] :
+        [fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *dir=[root URLByAppendingPathComponent:testing ? NSUUID.UUID.UUIDString : @"Everyday"];
+    if (![fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil])return NO;
+    if(sqlite3_open([dir URLByAppendingPathComponent:@"everyday.sqlite"].fileSystemRepresentation,&db)!=SQLITE_OK)return NO;
+    sqlite3_busy_timeout(db,3000);
+    return sqlite3_exec(db,"CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL,projects TEXT NOT NULL);"
+        "INSERT OR IGNORE INTO workspace VALUES(1,0,'[]');",NULL,NULL,NULL)==SQLITE_OK;
+}
+- (int)write:(NSArray *)items revision:(NSNumber *)rev {
+    NSData *data=[NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+    sqlite3_stmt *stmt=NULL;
+    if(!data || sqlite3_prepare_v2(db,"UPDATE workspace SET projects=?,revision=revision+1 WHERE id=1 AND revision=?",-1,&stmt,NULL)!=SQLITE_OK)return -1;
+    sqlite3_bind_text(stmt,1,data.bytes,(int)data.length,SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt,2,rev.longLongValue);
+    int result=sqlite3_step(stmt)==SQLITE_DONE ? sqlite3_changes(db) : -1;
+    sqlite3_finalize(stmt);
+    return result;
+}
+- (NSDictionary *)read {
+    sqlite3_stmt *stmt=NULL;
+    if(sqlite3_prepare_v2(db,"SELECT revision,projects FROM workspace WHERE id=1",-1,&stmt,NULL)!=SQLITE_OK)return nil;
+    if(sqlite3_step(stmt)!=SQLITE_ROW){sqlite3_finalize(stmt);return nil;}
+    NSNumber *rev=@(sqlite3_column_int64(stmt,0));
+    NSData *data=[NSData dataWithBytes:sqlite3_column_text(stmt,1) length:sqlite3_column_bytes(stmt,1)];
+    sqlite3_finalize(stmt);
+    NSArray *items=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if(![items isKindOfClass:NSArray.class])return nil;
+    double cutoff=NSDate.date.timeIntervalSince1970*1000-2592000000.;
+    NSMutableArray *kept=[NSMutableArray array];
+    for(NSDictionary *item in items){
+        if([item[@"mode"] intValue]==2 && [item[@"deleted"] doubleValue]<=cutoff)continue;
+        [kept addObject:item];
+    }
+    if(kept.count!=items.count){
+        if([self write:kept revision:rev]!=1)return nil;
+        rev=@(rev.longLongValue+1);
+    }
+    return @{@"revision":rev,@"projects":kept};
+}
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)msg replyHandler:(void (^)(id,NSString *))reply {
+    if(!msg.frameInfo.mainFrame || ![web.URL.path isEqual:page.path]){reply(nil,@"Invalid page");return;}
+    if([msg.name isEqual:@"printPage"]){
+        NSPrintOperation *op=[web printOperationWithPrintInfo:NSPrintInfo.sharedPrintInfo];
+        [op runOperationModalForWindow:window delegate:nil didRunSelector:NULL contextInfo:NULL];
+        reply(@YES,nil);return;
+    }
+    if(msg.body!=NSNull.null){
+        NSDictionary *s=msg.body;
+        if(![s isKindOfClass:NSDictionary.class] || ![s[@"projects"] isKindOfClass:NSArray.class] || ![s[@"revision"] isKindOfClass:NSNumber.class]){reply(nil,@"Invalid data");return;}
+        int result=[self write:s[@"projects"] revision:s[@"revision"]];
+        if(result<0){reply(nil,@"Write failed");return;}
+        if(!result){reply(@{@"conflict":@YES},nil);return;}
+    }
+    NSDictionary *snapshot=[self read];
+    reply(snapshot,snapshot?nil:@"Read failed");
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+    testing=[NSProcessInfo.processInfo.arguments containsObject:@"--self-test"];
+    if(![self openDatabase]){
+        if(testing)exit(2);
+        NSAlert *a=[NSAlert new];a.messageText=@"无法打开 Everyday 数据库，请检查文件权限和磁盘空间。";[a runModal];[NSApp terminate:nil];return;
+    }
+    NSMenu *bar=[NSMenu new];
+    NSMenu *app=[NSMenu new],*edit=[[NSMenu alloc] initWithTitle:@"编辑"];
+    [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""].submenu=app;
+    [bar addItemWithTitle:@"编辑" action:NULL keyEquivalent:@""].submenu=edit;
+    [app addItemWithTitle:@"退出 Everyday" action:@selector(terminate:) keyEquivalent:@"q"];
+    for(NSArray *item in @[@[@"撤销",@"undo:",@"z"],@[@"剪切",@"cut:",@"x"],@[@"复制",@"copy:",@"c"],@[@"粘贴",@"paste:",@"v"],@[@"全选",@"selectAll:",@"a"]])
+        [edit addItemWithTitle:item[0] action:NSSelectorFromString(item[1]) keyEquivalent:item[2]];
+    NSApp.mainMenu=bar;
+    WKWebViewConfiguration *config=[WKWebViewConfiguration new];
+    config.websiteDataStore=WKWebsiteDataStore.nonPersistentDataStore;
+    for(NSString *name in @[@"workspace",@"printPage"])
+        [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:name];
+    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:@"window.print=()=>window.webkit.messageHandlers.printPage.postMessage(null)" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+    window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,1050,740) styleMask:15 backing:NSBackingStoreBuffered defer:NO];
+    window.title=@"Everyday";window.releasedWhenClosed=NO;window.minSize=NSMakeSize(390,480);
+    web=[[WKWebView alloc] initWithFrame:window.contentView.bounds configuration:config];
+    web.UIDelegate=self;web.navigationDelegate=self;window.contentView=web;
+    [window center];
+    if(!testing){[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}
+    NSURL *dir=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"web"];
+    page=[dir URLByAppendingPathComponent:@"index.html"];
+    [web loadFileURL:page allowingReadAccessToURL:dir];
+    if(testing)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),dispatch_get_main_queue(),^{exit(5);});
+}
+- (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
+    NSURL *url=action.request.URL;
+    handler(url.fileURL && [url.path isEqual:page.path]?WKNavigationActionPolicyAllow:WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)nav {
+    if(!testing)return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        [w callAsyncJavaScript:@"const api=webkit.messageHandlers.workspace; const s=await api.postMessage(null); if(s.projects.length||!document.querySelector('.empty')||!document.querySelector('nav img').naturalWidth)return false; document.querySelector('nav .primary').click(); await new Promise(r=>setTimeout(r,80)); const f=document.querySelector('form'); f.elements.title.value='Test'; f.requestSubmit(); await new Promise(r=>setTimeout(r,300)); return (await api.postMessage(null)).projects[0].title==='Test' && !!document.querySelector('article')" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result,NSError *error){
+            NSLog(@"UI + SQLite test: %@ %@",result,error);exit([result boolValue]?0:4);
+        }];
+    });
+}
+- (void)webView:(WKWebView *)w runJavaScriptAlertPanelWithMessage:(NSString *)msg initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))done {
+    NSAlert *a=[NSAlert new];a.messageText=msg;[a runModal];done();
+}
+- (void)webView:(WKWebView *)w runJavaScriptConfirmPanelWithMessage:(NSString *)msg initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))done {
+    NSAlert *a=[NSAlert new];a.messageText=msg;[a addButtonWithTitle:@"取消"];[a addButtonWithTitle:@"确定"];done([a runModal]==NSAlertSecondButtonReturn);
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app{return YES;}
+- (void)applicationWillTerminate:(NSNotification *)n{sqlite3_close(db);}
+@end
+int main(int argc,const char **argv){
+    @autoreleasepool{
+        NSApplication *app=NSApplication.sharedApplication;
+        Planner *delegate=[Planner new];app.delegate=delegate;
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];[app run];
+        return delegate?0:1;
+    }
+}
