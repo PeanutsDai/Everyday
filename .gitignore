@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Build
+dist/
+release/
+.mac-build.*/
+
+# Personal data
+data/
+*.sqlite*
+*.db
+*.db-*
+*.bak
+backups/
+
+# Private files
+.env
+.env.*
+朋友圈/
+*.zip
+
+# macOS
+.DS_Store
