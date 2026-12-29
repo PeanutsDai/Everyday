@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createServer } from 'node:http'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
@@ -10,13 +10,18 @@ const types = {'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/
   '.png':'image/png','.webmanifest':'application/manifest+json'}
 
 function valid(projects) {
-  const item = x => typeof x?.title === 'string' && typeof x.desc === 'string'
+  const item = x => typeof x?.title === 'string' && typeof x.desc === 'string' &&
+    (x.deleted===undefined || Number.isFinite(x.deleted))
+  const tasks = list => Array.isArray(list) && list.every(t=>item(t) &&
+    typeof t.day==='string' && typeof t.time==='string' && [0,1,2].includes(t.state))
+  const numbered=(list,min)=>Array.isArray(list) && list.every((x,i)=>
+    item(x) && Number.isSafeInteger(x.num) && x.num>=min && (!i||x.num>list[i-1].num))
   return Array.isArray(projects) && projects.every(p =>
     item(p) && /^#[0-9a-f]{6}$/i.test(p.color) && [0,1,2].includes(p.mode) &&
     (p.mode !== 2 || Number.isFinite(p.deleted)) &&
-    Array.isArray(p.entries) && p.entries.every((e,i) =>
-      item(e) && e.num === i+1 && Array.isArray(e.tasks) && e.tasks.every(t =>
-        item(t) && typeof t.day === 'string' && typeof t.time === 'string' && [0,1,2].includes(t.state))))
+    numbered(p.entries,1) && p.entries.every(e=> e.num<=9999 &&
+      (e.groups===undefined ? tasks(e.tasks) :
+        numbered(e.groups,0) && e.groups.every(g=>tasks(g.tasks)))))
 }
 
 export function start(directory=resolve(root,'data'),port=4173) {
@@ -30,6 +35,11 @@ export function start(directory=resolve(root,'data'),port=4173) {
     ) STRICT;
     INSERT OR IGNORE INTO workspace VALUES(1,0,'[]');`)
   const select=db.prepare('SELECT revision,projects FROM workspace WHERE id=1')
+  // Back up legacy snapshots before the first client can upgrade them.
+  const backup=resolve(directory,'before-1.1.sqlite')
+  if(!existsSync(backup) && JSON.parse(select.get().projects).some(p=>p.entries.some(e=>Array.isArray(e.tasks)))){
+    db.prepare('VACUUM INTO ?').run(backup)
+  }
   const update=db.prepare('UPDATE workspace SET projects=?,revision=revision+1 WHERE id=1 AND revision=?')
   function read(){
     const row=select.get()

@@ -19,8 +19,24 @@
     if (![fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil])return NO;
     if(sqlite3_open([dir URLByAppendingPathComponent:@"everyday.sqlite"].fileSystemRepresentation,&db)!=SQLITE_OK)return NO;
     sqlite3_busy_timeout(db,3000);
-    return sqlite3_exec(db,"CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL,projects TEXT NOT NULL);"
-        "INSERT OR IGNORE INTO workspace VALUES(1,0,'[]');",NULL,NULL,NULL)==SQLITE_OK;
+    if(sqlite3_exec(db,"CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL,projects TEXT NOT NULL);"
+        "INSERT OR IGNORE INTO workspace VALUES(1,0,'[]');",NULL,NULL,NULL)!=SQLITE_OK)return NO;
+    NSURL *backup=[dir URLByAppendingPathComponent:@"before-1.1.sqlite"];
+    if(![fm fileExistsAtPath:backup.path]){
+        sqlite3_stmt *legacy=NULL;
+        if(sqlite3_prepare_v2(db,"SELECT 1 FROM workspace,json_each(projects) p,json_each(p.value,'$.entries') e WHERE json_type(e.value,'$.tasks')='array' LIMIT 1",-1,&legacy,NULL)!=SQLITE_OK)return NO;
+        int result=sqlite3_step(legacy);
+        sqlite3_finalize(legacy);
+        if(result==SQLITE_ROW){
+            sqlite3_stmt *copy=NULL;
+            if(sqlite3_prepare_v2(db,"VACUUM INTO ?",-1,&copy,NULL)!=SQLITE_OK)return NO;
+            sqlite3_bind_text(copy,1,backup.path.UTF8String,-1,SQLITE_TRANSIENT);
+            int copied=sqlite3_step(copy);
+            sqlite3_finalize(copy);
+            if(copied!=SQLITE_DONE)return NO;
+        }else if(result!=SQLITE_DONE)return NO;
+    }
+    return YES;
 }
 - (int)write:(NSArray *)items revision:(NSNumber *)rev {
     NSData *data=[NSJSONSerialization dataWithJSONObject:items options:0 error:nil];

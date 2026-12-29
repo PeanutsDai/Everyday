@@ -1,9 +1,15 @@
-import type {Project} from './main'
+import {normalize,type Project} from './model'
 
 export type Snapshot={revision:number,projects:Project[]}
 export class Conflict extends Error {}
 
 export async function request(snapshot?:Snapshot):Promise<Snapshot>{
+  const current=await exchange(snapshot)
+  if(normalize(current.projects))return exchange(current)
+  return current
+}
+
+async function exchange(snapshot?:Snapshot):Promise<Snapshot>{
   if(import.meta.env.MODE==='mac'){
     const bridge=(window as any).webkit.messageHandlers.workspace
     const result=await bridge.postMessage(snapshot||null)

@@ -1,3 +1,4 @@
+import {testHierarchy} from './hierarchy-test.mjs'
 import {chromium} from 'playwright'
 import assert from 'node:assert/strict'
 import {start} from './server.mjs'
@@ -48,23 +49,23 @@ for(const time of ['23:00','','12:00']){
  await save()
 }
 const saved=await read()
-for(const item of [saved,saved.entries[0],...saved.entries[0].tasks]){
+for(const item of [saved,saved.entries[0],...saved.entries[0].groups[0].tasks]){
  assert.equal(item.desc,'测'.repeat(2000))
 }
 await page.locator('[title=延期]').last().click()
 await fill('amount','2')
 await page.locator('[name=unit]').selectOption('h')
 await click('确认延期')
-assert.deepEqual((await read()).entries[0].tasks.map(t=>[t.day,t.time]),[['2028-02-29','01:00'],['2028-02-29',''],['2028-02-29','14:00']])
+assert.deepEqual((await read()).entries[0].groups[0].tasks.map(t=>[t.day,t.time]),[['2028-02-29','01:00'],['2028-02-29',''],['2028-02-29','14:00']])
 await click('全天')
 await click('取消节点')
 await click('全天')
 assert(await page.locator('[name=title]').isDisabled())
-await page.locator('dialog footer button').click()
+await page.locator('dialog footer').getByText('恢复待办').click()
 await click('标记完成')
 await page.locator('[title=延期]').last().click()
 await click('确认延期')
-assert.deepEqual((await read()).entries[0].tasks.map(t=>t.day),['2028-03-01','2028-03-01','2028-02-29'])
+assert.deepEqual((await read()).entries[0].groups[0].tasks.map(t=>t.day),['2028-03-01','2028-03-01','2028-02-29'])
 await page.locator('[title=归档]').click()
 await click('已归档 1')
 await click('测试项目')
@@ -159,6 +160,9 @@ try{
  assert.equal(await old.locator('#desc-count').textContent(),'2100/2000')
  await old.close()
 }finally{legacy.close()}
+const nested=start(join(dir,'nested'),0)
+await once(nested,'listening')
+try{await testHierarchy(browser,'http://localhost:'+nested.address().port)}finally{nested.close()}
 console.log('PASS')
 
 }finally{await browser.close(); await new Promise(resolve=>server.close(resolve));rmSync(dir,{recursive:true})}
