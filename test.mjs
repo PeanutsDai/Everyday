@@ -74,7 +74,7 @@ await click('测试项目')
 await click('恢复')
 await page.reload()
 await page.setViewportSize({width:375,height:800})
-for(const tab of ['每日待办','月历','我的项目']){
+for(const tab of ['每日待办','日历','我的项目']){
  await click(tab)
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
 }
@@ -89,7 +89,7 @@ assert.equal(await page.locator('.row').count(),2)
 await page.emulateMedia({media:'print'})
 assert(!(await page.locator('header').isVisible()))
 await page.emulateMedia({media:'screen'})
-await click('月历')
+await click('日历')
 await page.locator('.grid button').filter({has:page.locator('span')}).last().click()
 assert.equal(await page.locator('.row').count(),2)
 await click('我的项目')

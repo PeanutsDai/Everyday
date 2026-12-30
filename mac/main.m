@@ -8,7 +8,7 @@
     NSWindow *window;
     WKWebView *web;
     sqlite3 *db;
-    BOOL testing;
+    BOOL testing, english;
     NSURL *page;
 }
 - (BOOL)openDatabase {
@@ -71,8 +71,23 @@
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)msg replyHandler:(void (^)(id,NSString *))reply {
     if(!msg.frameInfo.mainFrame || ![web.URL.path isEqual:page.path]){reply(nil,@"Invalid page");return;}
+    if([msg.name isEqual:@"preferences"]){
+        if(![msg.body isKindOfClass:NSDictionary.class]){reply(nil,@"Invalid preferences");return;}
+        NSDictionary *settings=msg.body;
+        if(!testing)[NSUserDefaults.standardUserDefaults setObject:settings forKey:@"EverydayPreferences"];
+        [self applySettings:settings];
+        reply(@YES,nil);return;
+    }
     if([msg.name isEqual:@"printPage"]){
-        NSPrintOperation *op=[web printOperationWithPrintInfo:NSPrintInfo.sharedPrintInfo];
+        NSPrintInfo *info=[NSPrintInfo.sharedPrintInfo copy];
+        info.paperSize=NSMakeSize(595.28,841.89);
+        info.orientation=NSPaperOrientationPortrait;
+        info.leftMargin=info.rightMargin=31;
+        info.topMargin=info.bottomMargin=28;
+        info.horizontalPagination=NSPrintingPaginationModeFit;
+        info.verticallyCentered=NO;
+        NSPrintOperation *op=[web printOperationWithPrintInfo:info];
+        op.canSpawnSeparateThread=YES;
         [op runOperationModalForWindow:window delegate:nil didRunSelector:NULL contextInfo:NULL];
         reply(@YES,nil);return;
     }
@@ -86,24 +101,42 @@
     NSDictionary *snapshot=[self read];
     reply(snapshot,snapshot?nil:@"Read failed");
 }
+- (void)backToDaily:(id)sender {
+    [web evaluateJavaScript:@"if(!document.querySelector('dialog[open],main[inert]')) document.querySelector('.back-daily')?.click()" completionHandler:nil];
+}
+- (void)applySettings:(NSDictionary *)settings {
+    english=[settings[@"language"] isEqual:@"en"];
+    NSString *theme=settings[@"theme"];
+    NSApp.appearance=[theme isEqual:@"dark"] ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] :
+        [theme isEqual:@"light"] ? [NSAppearance appearanceNamed:NSAppearanceNameAqua] : nil;
+    NSMenu *bar=[NSMenu new];
+    NSMenu *app=[NSMenu new],*edit=[[NSMenu alloc] initWithTitle:(english?@"Edit":@"编辑")];
+    [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""].submenu=app;
+    [bar addItemWithTitle:(english?@"Edit":@"编辑") action:NULL keyEquivalent:@""].submenu=edit;
+    [app addItemWithTitle:(english?@"Quit Everyday":@"退出 Everyday") action:@selector(terminate:) keyEquivalent:@"q"];
+    for(NSArray *item in @[@[(english?@"Undo":@"撤销"),@"undo:",@"z"],@[(english?@"Cut":@"剪切"),@"cut:",@"x"],@[(english?@"Copy":@"复制"),@"copy:",@"c"],@[(english?@"Paste":@"粘贴"),@"paste:",@"v"],@[(english?@"Select All":@"全选"),@"selectAll:",@"a"]])
+        [edit addItemWithTitle:item[0] action:NSSelectorFromString(item[1]) keyEquivalent:item[2]];
+    [edit addItem:[NSMenuItem separatorItem]];
+    [edit addItemWithTitle:(english?@"Back to daily list":@"返回每日待办") action:@selector(backToDaily:) keyEquivalent:@"["].target=self;
+    NSApp.mainMenu=bar;
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     testing=[NSProcessInfo.processInfo.arguments containsObject:@"--self-test"];
+    NSDictionary *settings=testing ? @{} : ([NSUserDefaults.standardUserDefaults dictionaryForKey:@"EverydayPreferences"]?:@{});
+    english=[settings[@"language"] isEqual:@"en"];
     if(![self openDatabase]){
         if(testing)exit(2);
-        NSAlert *a=[NSAlert new];a.messageText=@"无法打开 Everyday 数据库，请检查文件权限和磁盘空间。";[a runModal];[NSApp terminate:nil];return;
+        NSAlert *a=[NSAlert new];a.messageText=english?@"Cannot open Everyday. Check disk space and file permissions.":@"无法打开 Everyday 数据库，请检查文件权限和磁盘空间。";[a runModal];[NSApp terminate:nil];return;
     }
-    NSMenu *bar=[NSMenu new];
-    NSMenu *app=[NSMenu new],*edit=[[NSMenu alloc] initWithTitle:@"编辑"];
-    [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""].submenu=app;
-    [bar addItemWithTitle:@"编辑" action:NULL keyEquivalent:@""].submenu=edit;
-    [app addItemWithTitle:@"退出 Everyday" action:@selector(terminate:) keyEquivalent:@"q"];
-    for(NSArray *item in @[@[@"撤销",@"undo:",@"z"],@[@"剪切",@"cut:",@"x"],@[@"复制",@"copy:",@"c"],@[@"粘贴",@"paste:",@"v"],@[@"全选",@"selectAll:",@"a"]])
-        [edit addItemWithTitle:item[0] action:NSSelectorFromString(item[1]) keyEquivalent:item[2]];
-    NSApp.mainMenu=bar;
+    [self applySettings:settings];
     WKWebViewConfiguration *config=[WKWebViewConfiguration new];
     config.websiteDataStore=WKWebsiteDataStore.nonPersistentDataStore;
-    for(NSString *name in @[@"workspace",@"printPage"])
+    for(NSString *name in @[@"workspace",@"printPage",@"preferences"])
         [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:name];
+    NSData *encoded=[NSJSONSerialization dataWithJSONObject:settings options:0 error:nil];
+    NSString *json=[[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding];
+    NSString *init=[@"window.everydaySettings=" stringByAppendingString:json];
+    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:init injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:@"window.print=()=>window.webkit.messageHandlers.printPage.postMessage(null)" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,1050,740) styleMask:15 backing:NSBackingStoreBuffered defer:NO];
     window.title=@"Everyday";window.releasedWhenClosed=NO;window.minSize=NSMakeSize(390,480);
@@ -123,7 +156,7 @@
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)nav {
     if(!testing)return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
-        [w callAsyncJavaScript:@"const api=webkit.messageHandlers.workspace; const s=await api.postMessage(null); if(s.projects.length||!document.querySelector('.empty')||!document.querySelector('nav img').naturalWidth)return false; document.querySelector('nav .primary').click(); await new Promise(r=>setTimeout(r,80)); const f=document.querySelector('form'); f.elements.title.value='Test'; f.requestSubmit(); await new Promise(r=>setTimeout(r,300)); return (await api.postMessage(null)).projects[0].title==='Test' && !!document.querySelector('article')" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result,NSError *error){
+        [w callAsyncJavaScript:@"const api=webkit.messageHandlers.workspace; const s=await api.postMessage(null); if(s.projects.length||!document.querySelector('.empty')||!document.querySelector('nav .brand-icon'))return false; document.querySelector('nav .primary').click(); await new Promise(r=>setTimeout(r,80)); const f=document.querySelector('form'); f.elements.title.value='Test'; f.requestSubmit(); await new Promise(r=>setTimeout(r,300)); return (await api.postMessage(null)).projects[0].title==='Test' && !!document.querySelector('article')" arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result,NSError *error){
             NSLog(@"UI + SQLite test: %@ %@",result,error);exit([result boolValue]?0:4);
         }];
     });
@@ -132,7 +165,7 @@
     NSAlert *a=[NSAlert new];a.messageText=msg;[a runModal];done();
 }
 - (void)webView:(WKWebView *)w runJavaScriptConfirmPanelWithMessage:(NSString *)msg initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))done {
-    NSAlert *a=[NSAlert new];a.messageText=msg;[a addButtonWithTitle:@"取消"];[a addButtonWithTitle:@"确定"];done([a runModal]==NSAlertSecondButtonReturn);
+    NSAlert *a=[NSAlert new];a.messageText=msg;[a addButtonWithTitle:(english?@"Cancel":@"取消")];[a addButtonWithTitle:(english?@"OK":@"确定")];done([a runModal]==NSAlertSecondButtonReturn);
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app{return YES;}
 - (void)applicationWillTerminate:(NSNotification *)n{sqlite3_close(db);}

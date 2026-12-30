@@ -1,5 +1,5 @@
 export type Item={title:string,desc:string,deleted?:number}
-export type Task=Item & {day:string,time:string,state:number}
+export type Task=Item & {id?:string,day:string,time:string,state:number}
 export type Group=Item & {num:number,tasks:Task[]}
 export type Entry=Item & {num:number,groups:Group[],nextGroup:number}
 export type Project=Item & {color:string,mode:number,entries:Entry[],nextEntry:number}
